@@ -31,6 +31,7 @@ _sys.path.insert(0, str(_Path(__file__).resolve().parent.parent)); import pathse
 import argparse
 import csv
 import json
+import math
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -151,6 +152,21 @@ TIER_RANK = {
 }
 
 
+def wilson_interval(successes: int, attempts: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilson 區間，不用常態近似。
+
+    盜壘次數少（多數跑者 5 到 30 次），Wald 區間在 p 接近 0 或 1 時會跑出 [0,1] 之外，
+    而且樣本小時覆蓋率嚴重不足。Wilson 沒有這兩個問題，而且不需要額外相依。
+    """
+    if attempts <= 0:
+        raise ValueError("attempts 必須 > 0")
+    p_hat = successes / attempts
+    denom = 1 + z * z / attempts
+    centre = (p_hat + z * z / (2 * attempts)) / denom
+    half = z * math.sqrt(p_hat * (1 - p_hat) / attempts + z * z / (4 * attempts * attempts)) / denom
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
 def classify_slots(
     success_rate: float, slot_thresholds: dict[int, float]
 ) -> tuple[list[int], list[int]]:
@@ -190,14 +206,20 @@ def build_leaderboard(
         # 球員季中若轉隊，以出現在最大 GameSno 那場的球隊當作目前所屬球隊。
         last_team = max(items, key=lambda item: item["GameSno"])["Team"]
 
+        # 區間用的是點估計以外的第二層資訊：點估計過得了門檻、但區間下界過不了的跑者，
+        # 代表「看起來夠快，但次數還不足以證明」，跟真的站得住的跑者必須分開講。
+        rate_lo, rate_hi = wilson_interval(successes, attempts) if attempts else (None, None)
+
         qualifying_slots: list[int] = []
         non_qualifying_slots: list[int] = []
+        robust_slots: list[int] = []
         if attempts < min_attempts:
             tier = TIER_INSUFFICIENT
         elif not slot_thresholds:
             tier = TIER_NO_THRESHOLD
         else:
             qualifying_slots, non_qualifying_slots = classify_slots(success_rate, slot_thresholds)
+            robust_slots, _ = classify_slots(rate_lo, slot_thresholds)
             if not non_qualifying_slots:
                 tier = TIER_ALL_SLOTS
             elif not qualifying_slots:
@@ -214,7 +236,11 @@ def build_leaderboard(
             "successes": successes,
             "failures": failures,
             "successRate": success_rate,
+            "successRateLo": rate_lo,
+            "successRateHi": rate_hi,
             "qualifyingSlots": qualifying_slots,
+            # 連區間下界都高過該棒次門檻的棒次：這些才是「證據上站得住」的建議。
+            "robustQualifyingSlots": robust_slots,
             "nonQualifyingSlots": non_qualifying_slots,
             "tier": tier,
             # 供快速對照用；判定本身不看這個單一數字，見上方模組說明。
@@ -324,8 +350,11 @@ def main() -> int:
                 "Successes": row["successes"],
                 "Failures": row["failures"],
                 "SuccessRate": row["successRate"],
+                "SuccessRateLo95": row["successRateLo"],
+                "SuccessRateHi95": row["successRateHi"],
                 "Tier": row["tier"],
                 "QualifyingSlots": ",".join(str(s) for s in row["qualifyingSlots"]),
+                "RobustQualifyingSlots": ",".join(str(s) for s in row["robustQualifyingSlots"]),
                 "NonQualifyingSlots": ",".join(str(s) for s in row["nonQualifyingSlots"]),
                 "TypicalLineupGroup": row["typicalLineupGroup"] or "",
                 "PowerGroup": row["powerGroup"] or "",
