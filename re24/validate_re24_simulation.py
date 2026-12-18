@@ -7,6 +7,12 @@
 
 模擬用的打線是 9 個聯盟平均打者（`LEAGUE_PROFILE_ID`），對應真實 RE24 矩陣
 本身也是全聯盟不分打者的平均值，兩邊比較的才是同一件事。
+
+預設是樣本內：拿 `--year` 那一季的打席建打者檔與推進池，再跟同一季的真實
+RE24 比。加上 `--train-years` 可改成樣本外，例如 `--train-years 2023,2024
+--year 2025`，就是只用 2023 與 2024 的打席建模型、拿去對 2025 的真實 RE24。
+樣本內驗的是引擎有沒有寫錯，樣本外多驗一件事：這套得分環境能不能外推到沒看
+過的球季。兩者的輸出檔名不同，不會互相覆蓋。
 """
 
 from __future__ import annotations
@@ -113,6 +119,25 @@ def compare_matrices(
     }
 
 
+def parse_train_years(raw: str | None, default_year: int) -> list[int]:
+    """把 --train-years 解析成球季清單；省略時回傳 [default_year]（樣本內）。"""
+    if raw is None:
+        return [default_year]
+    years = []
+    for piece in raw.split(","):
+        piece = piece.strip()
+        if not piece:
+            continue
+        if not piece.isdigit():
+            raise SystemExit(f"--train-years 只接受逗號分隔的西元年：{piece!r}")
+        year = int(piece)
+        if year not in years:
+            years.append(year)
+    if not years:
+        raise SystemExit("--train-years 不可為空")
+    return sorted(years)
+
+
 def write_csv(rows: list[dict[str, Any]], path: Path) -> None:
     import csv
 
@@ -133,6 +158,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--start", type=int, default=1)
     parser.add_argument("--end", type=int, default=360)
     parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument(
+        "--train-years",
+        help="用來建打者檔與推進池的球季，逗號分隔（例：2023,2024）。省略則與 --year 相同（樣本內）",
+    )
     parser.add_argument("--real-summary-json", type=Path)
     parser.add_argument("--output-dir", type=Path, default=Path("outputs"))
     parser.add_argument("--simulations", type=int, default=3000)
@@ -158,14 +187,31 @@ def main() -> int:
         real_summary = json.load(handle)
     real_cells = {(c["outs"], c["baseCode"]): c for c in real_summary["cells"]}
 
-    print(f"讀取快取場次：{cache_dir}")
-    games = load_raw_games(cache_dir)
-    if not games:
-        raise SystemExit(
-            f"{cache_dir} 沒有快取場次，請先執行 find_2out_first_base.py 或 build_re24_matrix.py 建立快取"
+    train_years = parse_train_years(args.train_years, args.year)
+    out_of_sample = train_years != [args.year]
+    if out_of_sample and args.cache_dir:
+        raise SystemExit("--cache-dir 只適用於單一球季，改用 --train-years 時請勿指定")
+
+    records = []
+    total_games = 0
+    for train_year in train_years:
+        train_dir = (
+            cache_dir if not out_of_sample
+            else Path("data/raw/cpbl") / f"{train_year}_{args.kind_code}"
         )
-    records = [record for rows in games.values() for record in extract_pa_records(rows)]
-    print(f"已載入 {len(games)} 場、{len(records)} 個完成打席，開始建打者檔與壘包推進池")
+        print(f"讀取快取場次（訓練季 {train_year}）：{train_dir}")
+        games = load_raw_games(train_dir)
+        if not games:
+            raise SystemExit(
+                f"{train_dir} 沒有快取場次，請先執行 find_2out_first_base.py 或 build_re24_matrix.py 建立快取"
+            )
+        total_games += len(games)
+        records.extend(
+            record for rows in games.values() for record in extract_pa_records(rows)
+        )
+    if out_of_sample:
+        print(f"樣本外驗證：用 {train_years} 建模型，對 {args.year} 的真實 RE24 比較")
+    print(f"已載入 {total_games} 場、{len(records)} 個完成打席，開始建打者檔與壘包推進池")
     samplers, _ = build_profiles(records, args.prior_pa)
     pools = build_transition_pools(records)
 
@@ -177,8 +223,13 @@ def main() -> int:
 
     comparison = compare_matrices(sim_means, real_cells)
 
-    csv_path = args.output_dir / f"cpbl_re24_validation_{tag}.csv"
-    summary_path = args.output_dir / f"cpbl_re24_validation_{tag}_summary.json"
+    stem = (
+        f"cpbl_re24_validation_oos_{'-'.join(str(y) for y in train_years)}_to_{tag}"
+        if out_of_sample
+        else f"cpbl_re24_validation_{tag}"
+    )
+    csv_path = args.output_dir / f"{stem}.csv"
+    summary_path = args.output_dir / f"{stem}_summary.json"
     write_csv(comparison["cells"], csv_path)
 
     summary = {
@@ -186,7 +237,9 @@ def main() -> int:
         "kind_code": args.kind_code,
         "game_sno_start": args.start,
         "game_sno_end": args.end,
-        "games_with_raw_data": len(games),
+        "train_years": train_years,
+        "out_of_sample": out_of_sample,
+        "games_with_raw_data": total_games,
         "completed_pa_for_profiles": len(records),
         "simulations_per_state": args.simulations,
         "prior_pa": args.prior_pa,

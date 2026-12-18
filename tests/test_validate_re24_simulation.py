@@ -3,7 +3,7 @@ from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parent.parent)); import pathsetup  # noqa: E402,F401
 import unittest
 
-from validate_re24_simulation import compare_matrices
+from validate_re24_simulation import compare_matrices, parse_train_years
 
 
 class CompareMatricesTests(unittest.TestCase):
@@ -43,3 +43,19 @@ class CompareMatricesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ParseTrainYearsTests(unittest.TestCase):
+    def test_defaults_to_the_test_season_when_omitted(self):
+        self.assertEqual(parse_train_years(None, 2025), [2025])
+
+    def test_parses_comma_separated_years_sorted_and_deduped(self):
+        self.assertEqual(parse_train_years("2024, 2023,2024", 2025), [2023, 2024])
+
+    def test_rejects_non_numeric_entries(self):
+        with self.assertRaises(SystemExit):
+            parse_train_years("2023,去年", 2025)
+
+    def test_rejects_an_empty_list(self):
+        with self.assertRaises(SystemExit):
+            parse_train_years(" , ", 2025)

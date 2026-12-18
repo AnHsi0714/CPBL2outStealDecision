@@ -85,7 +85,7 @@ python pipeline/generate_decision_report.py --year 2025 --start 1 --end 360
 - `wpa/model_wpa_decisions.py` → `wpa/bootstrap_wpa_threshold_ci.py` → `wpa/generate_wpa_report.py`（`reports/cpbl-wpa-decision-thresholds.html`，四季逐局信賴區間比較圖）：把 WE 矩陣接回三分支模型算 WPA 版損益兩平門檻。V成功／V失敗直接查 WE 表（WE 每格本來就是「這個狀態到比賽結束」的經驗值，不必再模擬），V不跑用打者個人機率分布做「一步」蒙地卡羅落到新狀態後查表：關鍵是 V失敗必須換算成**對手視角**（`1 - WE(對手下一次進攻)`），RE 版模型完全沒有這個機制（RE 版失敗分支只模擬「自己隊下一次進攻」，因為 RE 不是零和的）。門檻是比值，分母很小時對雜訊極敏感，所以 bootstrap 腳本對每筆決策的三個 V 值各自用其標準誤（WE 格子二項標準誤＋一步模擬標準誤）加雜訊再 case resampling，算 95% CI。`wpa/analyze_wpa_runner_reclassification.py` 把門檻接回實際跑者名單，`wpa/compare_wpa_groups.py` 把棒次×打者類型分組換成 WPA 重算。**四季結果與完整數字見 `分析發現.md`**
 - `analysis/analyze_team_decisions.py`：六隊決策品質，用二項檢定判「跑對／跑錯」，不顯著就標「無法判定」
 - `analysis/analyze_runner_steal_rates.py`：符合門檻的跑者名單，**逐棒次比對而非比單一門檻**（門檻本身隨棒次變是核心發現，比單一中位數等於丟掉這個結論）
-- `re24/validate_re24_simulation.py`：模擬 RE24 vs 真實 RE24 逐格比較。**引擎若無法重現真實 RE24 就不可繼續往下做**
+- `re24/validate_re24_simulation.py`：模擬 RE24 vs 真實 RE24 逐格比較。**引擎若無法重現真實 RE24 就不可繼續往下做**。預設樣本內（同一季建模型、同一季比對）；加 `--train-years 2023,2024 --year 2025` 改成樣本外，用指定球季建打者檔與推進池、對 `--year` 那季的真實矩陣比，輸出檔名為 `cpbl_re24_validation_oos_{訓練季}_to_{tag}`，不會覆蓋樣本內的結果。兩種驗的事情不同：樣本內驗引擎有沒有寫錯，樣本外驗得分環境能不能外推到沒看過的球季，四季結果見 `分析發現.md`
 - `analysis/validate_steal_parsing.py`：文字判讀的盜壘數 vs CPBL 官方 box score 逐場逐隊對帳。**四季 2,760 個（場次,球隊）組合全部 0 筆不符。** 達到這個結果補過兩個樣式缺口：單獨盜本壘「三壘跑者X 盜壘回本壘得分」（原本只認「雙盜壘回本壘得分」，四季僅 1 筆，2026 第 106 場）與未標壘包的盜壘刺「跑者X出局-盜壘刺」（三振＋盜壘刺雙殺，四季僅 1 筆，2023 第 35 場）。注意 `scrapers/find_2out_first_base.py` 的 `is_steal_failure` **刻意不跟著放寬**：研究範圍只取一壘跑者，沒標壘包的無法確認是哪一壘，保守排除才正確
 - `analysis/analyze_pitcher_handedness.py`：**左右投對跑者**的影響。只看投手慣用手如何改變跑者盜二壘的實際成功率，**不涉及打者**。加 `--pool-years 2023,2024,2025,2026` 合併四季做逐跑者拆分（單季拆完多數跑者樣本不足）
 
