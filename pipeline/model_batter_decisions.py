@@ -27,6 +27,12 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Iterable
 
+from runner_speed_tiers import (
+    TIERS,
+    build_tier_table,
+    count_steal_attempts,
+    runner_tier_of_state,
+)
 from find_2out_first_base import (
     as_int,
     batting_score,
@@ -63,6 +69,7 @@ class PARecord:
     transition: Transition
     has_runner_event: bool
     is_strikeout: bool
+    runner_tier: str = ""
 
 
 @dataclass
@@ -124,7 +131,9 @@ def is_strikeout(action_name: Any) -> bool:
     return "三振" in str(action_name or "")
 
 
-def extract_pa_records(rows: list[dict[str, Any]]) -> list[PARecord]:
+def extract_pa_records(
+    rows: list[dict[str, Any]], tiers: dict[str, str] | None = None
+) -> list[PARecord]:
     records: list[PARecord] = []
     for indices in split_plate_appearances(rows):
         first_index = indices[0]
@@ -160,6 +169,14 @@ def extract_pa_records(rows: list[dict[str, Any]]) -> list[PARecord]:
             after_bases = 0
 
         content = " ".join(str(rows[index].get("Content") or "") for index in indices)
+        start_bases = bases_mask(first)
+        runner_tier = (
+            runner_tier_of_state(
+                rows, first_index, batting_side, start_bases, tiers, lineup_at
+            )
+            if tiers is not None
+            else ""
+        )
         records.append(
             PARecord(
                 game_sno=as_int(first.get("GameSno")),
@@ -169,11 +186,12 @@ def extract_pa_records(rows: list[dict[str, Any]]) -> list[PARecord]:
                 hitter_name=str(first.get("HitterName") or ""),
                 lineup_slot=as_int(first.get("HitterLineup"), -1),
                 start_outs=start_outs,
-                start_bases=bases_mask(first),
+                start_bases=start_bases,
                 outcome=outcome,
                 transition=Transition(runs, min(3, outs_after), after_bases),
                 has_runner_event=any(marker in content for marker in RUNNER_EVENT_MARKERS),
                 is_strikeout=is_strikeout(last.get("ActionName")),
+                runner_tier=runner_tier,
             )
         )
     return records
@@ -258,11 +276,16 @@ def build_profiles(
 
 
 def build_transition_pools(
-    records: Iterable[PARecord], max_inning: int = 8
+    records: Iterable[PARecord],
+    max_inning: int = 8,
+    runner_tier: str | None = None,
 ) -> dict[tuple[int, int, str], list[Transition]]:
+    """runner_tier 設定時，只收空壘打席與壘上跑者同屬該級別的打席。"""
     pools: dict[tuple[int, int, str], list[Transition]] = defaultdict(list)
     for record in records:
         if record.inning > max_inning or record.has_runner_event:
+            continue
+        if runner_tier is not None and record.runner_tier not in ("", runner_tier):
             continue
         transition = record.transition
         if transition.outs_after < record.start_outs or transition.runs < 0:
@@ -536,6 +559,12 @@ def parse_args() -> argparse.Namespace:
         "--profile-years",
         help="用來建打者檔與推進池的球季，逗號分隔（例：2023,2024）。省略則與 --year 相同（樣本內）",
     )
+    parser.add_argument(
+        "--runner-tier",
+        choices=TIERS,
+        help="只用該速度級別跑者的歷史推進樣本建池（空壘打席所有級別共用）。"
+        "估計的是跑者速度對門檻的影響上限，因為半局內每個上壘者都被當成同一級",
+    )
     parser.add_argument("--prior-pa", type=float, default=50.0)
     parser.add_argument("--minimum-transition-cell", type=int, default=5)
     parser.add_argument("--seed", type=int, default=20260805)
@@ -563,6 +592,17 @@ def main() -> int:
     if not games:
         raise SystemExit(f"{cache_dir} 沒有快取場次，請先執行 find_2out_first_base.py 建立快取")
 
+    tiers = None
+    if args.runner_tier:
+        attempts = count_steal_attempts(games, lineup_at)
+        tiers = build_tier_table(attempts)
+        print(
+            f"跑者分級：{len(tiers)} 位有盜壘紀錄，"
+            f"快 {sum(1 for t in tiers.values() if t == 'fast')} 人、"
+            f"中 {sum(1 for t in tiers.values() if t == 'mid')} 人；"
+            f"本次只用「{args.runner_tier}」級的推進樣本"
+        )
+
     records = []
     profile_games = 0
     for profile_year in profile_years:
@@ -576,12 +616,14 @@ def main() -> int:
             raise SystemExit(f"{profile_dir} 沒有快取場次，無法建立打者檔")
         profile_games += len(source_games)
         records.extend(
-            record for rows in source_games.values() for record in extract_pa_records(rows)
+            record
+            for rows in source_games.values()
+            for record in extract_pa_records(rows, tiers)
         )
 
     samplers, profile_rows = build_profiles(records, args.prior_pa)
     profile_pa_by_id = {row["HitterAcnt"]: row["PA"] for row in profile_rows}
-    pools = build_transition_pools(records)
+    pools = build_transition_pools(records, runner_tier=args.runner_tier)
     with decision_csv.open(newline="", encoding="utf-8-sig") as file:
         decisions = list(csv.DictReader(file))
 
@@ -674,6 +716,8 @@ def main() -> int:
 
     profile_stem = "-".join(str(year) for year in profile_years)
     suffix = f"oos_{profile_stem}_to_{tag}" if out_of_sample else tag
+    if args.runner_tier:
+        suffix = f"{suffix}_runner-{args.runner_tier}"
     profile_path = args.output_dir / f"cpbl_batter_profiles_{suffix}.csv"
     model_path = args.output_dir / f"cpbl_decision_model_{suffix}.csv"
     summary_path = args.output_dir / f"cpbl_decision_model_{suffix}_summary.json"
@@ -725,6 +769,7 @@ def main() -> int:
         "unmatched": unmatched,
         "unique_lineup_contexts": len(cache),
         "simulations_per_context": args.simulations,
+        "runner_tier": args.runner_tier,
         "prior_pa": args.prior_pa,
         "minimum_transition_cell": args.minimum_transition_cell,
         "seed": args.seed,

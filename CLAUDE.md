@@ -99,6 +99,7 @@ python pipeline/generate_decision_report.py --year 2025 --start 1 --end 360
 
 - `analysis/analyze_retention_contribution.py`：逐棒次的保留效應貢獻（pp）。反事實直接重用 `pipeline/model_batter_decisions.py` 每筆決策已算好但原本沒用上的 `ModelVIfBatterOut`（正常出局、下一局改由下一棒開局），不必重跑模擬
 - `analysis/analyze_batter_threshold_correlations.py`：打者層級門檻（該打者所有決策點 `BreakEvenSuccessRate` 中位數）跟 HR/長打/保送/單打率、打擊率、出局率的 Pearson 相關係數
+- `pipeline/runner_speed_tiers.py` + `pipeline/model_batter_decisions.py --runner-tier {fast,mid,slow}`：依當季盜壘嘗試次數把跑者分快（≥10）／中（3-9）／慢（≤2）三級，只用同級跑者的歷史推進樣本建池重跑。**只有快對慢可比，任一級對基準不可比**（分級排除了壘上級別不一致的 11.7% 打席，三級同樣受影響）。結論：速度對推進影響很大（二壘有人＋一安的得分率 65.7% 對 48.7%），但對門檻只有 1.8pp 以內，因為門檻是比值、三個分支一起被抬高而相消；**符號被設計污染不可引用**（級別套用到半局內每個上壘者）。詳見 `分析發現.md`
 - `analysis/compare_oos_profile_thresholds.py`：把 `pipeline/model_batter_decisions.py` 的樣本內與 `--profile-years` 樣本外輸出逐筆對起來（鍵為 GameSno＋InningSeq＋攻守方＋StateRowIndex），回答「只有上一季打者資料時門檻會差多少」。結論是**群體中位數穩、單筆不穩**，詳見 `分析發現.md`
 - `analysis/bootstrap_threshold_ci.py`：整體/逐棒次/四組打者類型比較的 95% bootstrap 信賴區間。case resampling 之外，額外用 `ModelV*SE`（模擬標準誤，原本沒用上）對 V 值加常態雜訊，一次涵蓋樣本誤差與模擬雜訊兩種來源，不必重跑模擬
 - `analysis/analyze_hyperparameter_sensitivity.py`：讀「模擬次數/`prior_pa`/`minimum_transition_cell` 各變體」重跑出來的 `cpbl_decision_model_*_summary.json`（各自獨立 `--output-dir`，不寫回 `outputs/`）與「`min-pa` 各變體」的 `cpbl_group_comparison_*.json`，跟基準情境比較門檻中位數與顯著性判定是否翻轉；這三個模擬類超參數需要先用 `pipeline/model_batter_decisions.py --output-dir <變體目錄>` 各跑一次，`min-pa` 則用 `pipeline/analyze_batter_types.py`→`pipeline/join_decision_batter_types.py`→`pipeline/compare_groups.py` 三支串起來、同樣指到各自 `--output-dir`／`--output`
