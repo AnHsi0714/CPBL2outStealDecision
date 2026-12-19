@@ -15,6 +15,7 @@ from model_batter_decisions import (
     simulate_half,
     threshold_result,
     parse_args,
+    parse_profile_years,
 )
 
 
@@ -91,6 +92,22 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(args.year, 2025)
         self.assertEqual(args.start, 1)
         self.assertEqual(args.end, 360)
+
+
+class ParseProfileYearsTests(unittest.TestCase):
+    def test_defaults_to_the_modelled_season(self):
+        self.assertEqual(parse_profile_years(None, 2025), [2025])
+
+    def test_parses_sorts_and_dedupes(self):
+        self.assertEqual(parse_profile_years("2024, 2023,2024", 2025), [2023, 2024])
+
+    def test_rejects_non_numeric(self):
+        with self.assertRaises(SystemExit):
+            parse_profile_years("2023,去年", 2025)
+
+    def test_rejects_empty(self):
+        with self.assertRaises(SystemExit):
+            parse_profile_years(" , ", 2025)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,12 @@
 
 第一版刻意不估計個別跑者速度。打者使用個人 1B/2B/3B/HR/BB-HBP/
 REACH/OUT 機率；壘包推進使用 2026 聯盟逐打席的經驗轉移分布。
+
+預設的打者檔與推進池來自 --year 那一季本身（樣本內）：等於用整季成績回頭算該季
+每一筆決策的門檻，球季進行中實際上拿不到這些打席。加 --profile-years 可改成只用
+指定球季建打者檔與推進池、對 --year 那季的決策點算門檻，模擬「開季時只有上一季
+資料」的實務情境；輸出檔名為 cpbl_decision_model_oos_{來源季}_to_{tag}，不會覆蓋
+樣本內的結果。
 """
 
 from __future__ import annotations
@@ -494,6 +500,25 @@ def write_csv(rows: list[dict[str, Any]], path: Path) -> None:
     temp.replace(path)
 
 
+def parse_profile_years(raw: str | None, default_year: int) -> list[int]:
+    """把 --profile-years 解析成球季清單；省略時回傳 [default_year]（樣本內）。"""
+    if raw is None:
+        return [default_year]
+    years: list[int] = []
+    for piece in raw.split(","):
+        piece = piece.strip()
+        if not piece:
+            continue
+        if not piece.isdigit():
+            raise SystemExit(f"--profile-years 只接受逗號分隔的西元年：{piece!r}")
+        year = int(piece)
+        if year not in years:
+            years.append(year)
+    if not years:
+        raise SystemExit("--profile-years 不可為空")
+    return sorted(years)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--year", type=int, default=2026)
@@ -507,6 +532,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--output-dir", type=Path, default=Path("outputs"))
     parser.add_argument("--simulations", type=int, default=2000)
+    parser.add_argument(
+        "--profile-years",
+        help="用來建打者檔與推進池的球季，逗號分隔（例：2023,2024）。省略則與 --year 相同（樣本內）",
+    )
     parser.add_argument("--prior-pa", type=float, default=50.0)
     parser.add_argument("--minimum-transition-cell", type=int, default=5)
     parser.add_argument("--seed", type=int, default=20260805)
@@ -525,8 +554,31 @@ def main() -> int:
     if not decision_csv.exists():
         raise SystemExit(f"找不到決策樣本：{decision_csv}，請先執行 find_2out_first_base.py")
 
+    profile_years = parse_profile_years(args.profile_years, args.year)
+    out_of_sample = profile_years != [args.year]
+    if out_of_sample and args.cache_dir:
+        raise SystemExit("--cache-dir 只適用於單一球季，改用 --profile-years 時請勿指定")
+
     games = load_raw_games(cache_dir)
-    records = [record for rows in games.values() for record in extract_pa_records(rows)]
+    if not games:
+        raise SystemExit(f"{cache_dir} 沒有快取場次，請先執行 find_2out_first_base.py 建立快取")
+
+    records = []
+    profile_games = 0
+    for profile_year in profile_years:
+        profile_dir = (
+            cache_dir if not out_of_sample
+            else Path("data/raw/cpbl") / f"{profile_year}_{args.kind_code}"
+        )
+        print(f"讀取打者檔來源（球季 {profile_year}）：{profile_dir}")
+        source_games = games if profile_dir == cache_dir else load_raw_games(profile_dir)
+        if not source_games:
+            raise SystemExit(f"{profile_dir} 沒有快取場次，無法建立打者檔")
+        profile_games += len(source_games)
+        records.extend(
+            record for rows in source_games.values() for record in extract_pa_records(rows)
+        )
+
     samplers, profile_rows = build_profiles(records, args.prior_pa)
     profile_pa_by_id = {row["HitterAcnt"]: row["PA"] for row in profile_rows}
     pools = build_transition_pools(records)
@@ -620,9 +672,11 @@ def main() -> int:
         if position % 100 == 0 or position == len(decisions):
             print(f"已完成 {position}/{len(decisions)} 筆；唯一打序情境 {len(cache)}")
 
-    profile_path = args.output_dir / f"cpbl_batter_profiles_{tag}.csv"
-    model_path = args.output_dir / f"cpbl_decision_model_{tag}.csv"
-    summary_path = args.output_dir / f"cpbl_decision_model_{tag}_summary.json"
+    profile_stem = "-".join(str(year) for year in profile_years)
+    suffix = f"oos_{profile_stem}_to_{tag}" if out_of_sample else tag
+    profile_path = args.output_dir / f"cpbl_batter_profiles_{suffix}.csv"
+    model_path = args.output_dir / f"cpbl_decision_model_{suffix}.csv"
+    summary_path = args.output_dir / f"cpbl_decision_model_{suffix}_summary.json"
     write_csv(profile_rows, profile_path)
     write_csv(model_rows, model_path)
 
@@ -661,6 +715,9 @@ def main() -> int:
         "game_sno_start": args.start,
         "game_sno_end": args.end,
         "games_with_raw_data": len(games),
+        "profile_years": profile_years,
+        "out_of_sample_profiles": out_of_sample,
+        "games_for_profiles": profile_games,
         "completed_pa_for_profiles": len(records),
         "batter_profiles": len(profile_rows),
         "decision_samples_input": len(decisions),
