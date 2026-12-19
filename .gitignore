@@ -3,6 +3,8 @@ __pycache__/
 .pytest_cache/
 .venv/
 *.json
+*.pdf
+*.pptx
 
 # 官網原始回應與分析輸出可由爬蟲重建，不進版控。
 data/raw/
