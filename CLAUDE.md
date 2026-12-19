@@ -54,6 +54,7 @@ python -m unittest tests.test_model_batter_decisions
    爬 CPBL 官網 `getlive` 逐球 JSON（快取於 `data/raw/cpbl/{year}_{kind_code}/game_XXXX.json`），篩出目標情境、判定盜壘成功/失敗/不跑，並算出各分支的剩餘得分。
 2. `pipeline/model_batter_decisions.py` → `cpbl_batter_profiles_{tag}.csv`、`cpbl_decision_model_{tag}.csv` + `_summary.json`
    蒙地卡羅模擬三分支（成功／失敗／不跑）價值，得出每筆決策的 `BreakEvenSuccessRate`。讀的是 **raw JSON 快取 + 上一步的決策 CSV**，不是重爬。
+   預設打者檔與推進池取自 `--year` 那一季自己（樣本內，等於用整季成績回頭算該季每一筆門檻，球季進行中拿不到）；加 `--profile-years 2024` 改成只用指定球季建檔、對 `--year` 那季的決策點算門檻，模擬「開季只有上一季資料」的實務情境，輸出檔名為 `cpbl_decision_model_oos_{來源季}_to_{tag}`，不會覆蓋樣本內結果。兩者的逐筆比較用 `analysis/compare_oos_profile_thresholds.py`
 3. `pipeline/analyze_batter_types.py` → `cpbl_batter_types_{tag}.csv`（PA ≥ `--min-pa`，預設 100）
 4. `pipeline/join_decision_batter_types.py` → `cpbl_decision_with_types_{tag}.csv`
 5. `pipeline/flag_lineup_substitutions.py` → `cpbl_decision_with_starter_flag_{tag}.csv`
@@ -98,6 +99,7 @@ python pipeline/generate_decision_report.py --year 2025 --start 1 --end 360
 
 - `analysis/analyze_retention_contribution.py`：逐棒次的保留效應貢獻（pp）。反事實直接重用 `pipeline/model_batter_decisions.py` 每筆決策已算好但原本沒用上的 `ModelVIfBatterOut`（正常出局、下一局改由下一棒開局），不必重跑模擬
 - `analysis/analyze_batter_threshold_correlations.py`：打者層級門檻（該打者所有決策點 `BreakEvenSuccessRate` 中位數）跟 HR/長打/保送/單打率、打擊率、出局率的 Pearson 相關係數
+- `analysis/compare_oos_profile_thresholds.py`：把 `pipeline/model_batter_decisions.py` 的樣本內與 `--profile-years` 樣本外輸出逐筆對起來（鍵為 GameSno＋InningSeq＋攻守方＋StateRowIndex），回答「只有上一季打者資料時門檻會差多少」。結論是**群體中位數穩、單筆不穩**，詳見 `分析發現.md`
 - `analysis/bootstrap_threshold_ci.py`：整體/逐棒次/四組打者類型比較的 95% bootstrap 信賴區間。case resampling 之外，額外用 `ModelV*SE`（模擬標準誤，原本沒用上）對 V 值加常態雜訊，一次涵蓋樣本誤差與模擬雜訊兩種來源，不必重跑模擬
 - `analysis/analyze_hyperparameter_sensitivity.py`：讀「模擬次數/`prior_pa`/`minimum_transition_cell` 各變體」重跑出來的 `cpbl_decision_model_*_summary.json`（各自獨立 `--output-dir`，不寫回 `outputs/`）與「`min-pa` 各變體」的 `cpbl_group_comparison_*.json`，跟基準情境比較門檻中位數與顯著性判定是否翻轉；這三個模擬類超參數需要先用 `pipeline/model_batter_decisions.py --output-dir <變體目錄>` 各跑一次，`min-pa` 則用 `pipeline/analyze_batter_types.py`→`pipeline/join_decision_batter_types.py`→`pipeline/compare_groups.py` 三支串起來、同樣指到各自 `--output-dir`／`--output`
 
